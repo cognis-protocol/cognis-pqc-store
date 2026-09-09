@@ -1,0 +1,20 @@
+# What goes into the source distribution. The wheel is built from src/ and needs
+# nothing from here; this file is about the sdist, where a reviewer should be
+# able to unpack the tarball and run the tests without cloning anything.
+
+include README.md
+include SECURITY.md
+include CHANGELOG.md
+include LICENSE
+include pyproject.toml
+include src/cognis_pqc_store/py.typed
+
+recursive-include tests *.py
+
+# Build and editor droppings.
+global-exclude *.py[cod]
+global-exclude *.so
+global-exclude .DS_Store
+global-exclude Thumbs.db
+prune src/cognis_pqc_store/__pycache__
+prune tests/__pycache__

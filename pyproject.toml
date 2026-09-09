@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cognis Protocol
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cognis-pqc-store"
+version = "0.1.0"
+description = "Hybrid X25519 + ML-KEM-768 encryption for data at rest"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["post-quantum", "ml-kem", "kyber", "x25519", "encryption", "at-rest", "fips-203"]
+# No "License ::" classifier on purpose: with PEP 639 metadata (the `license`
+# and `license-files` fields above) setuptools>=77 rejects the legacy one.
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: System Administrators",
+  "Natural Language :: English",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Topic :: Security :: Cryptography",
+  "Topic :: System :: Archiving",
+  "Typing :: Typed",
+]
+
+# Exactly the primitives this package uses:
+#   cryptography -> X25519, HKDF-SHA256, AES-256-GCM, scrypt
+#   kyber-py     -> ML-KEM-768 (FIPS 203), pure Python, NOT constant time
+# For anything beyond experimentation install the `liboqs` extra as well: when
+# liboqs-python is importable it is preferred automatically and kyber-py is
+# never used. Note that the extra is a binding to a C library it builds on
+# first import (CMake plus a compiler), so installing it is not the same as
+# having it work -- check `cognis-pqc status`. See README, "Which ML-KEM
+# implementation is running".
+#
+# The `cryptography` floor is 48.0.1 rather than the older 42 this package was
+# first written against. 48.0.0 shipped a statically linked OpenSSL carrying
+# GHSA-537c-gmf6-5ccf, fixed in 48.0.1; every release before 48 is further
+# behind on the same bundled library. None of the advisories touch the four
+# primitives listed above -- the X.509 and PKCS7 ones do not apply to this
+# package at all -- but a floor that admits a wheel with a known-vulnerable
+# OpenSSL inside it is a floor that lies about what a clean install gets you.
+# Audited 2026-09-09 with pip-audit; kyber-py 1.2.0 was clean.
+dependencies = [
+  "cryptography>=48.0.1",
+  "kyber-py>=1.2,<2",
+]
+
+[project.optional-dependencies]
+liboqs = ["liboqs-python>=0.10"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+cognis-pqc = "cognis_pqc_store.cli:main"
+
+[project.urls]
+Homepage = "https://cognis.website"
+Repository = "https://github.com/cognis-protocol/cognis-pqc-store"
+Issues = "https://github.com/cognis-protocol/cognis-pqc-store/issues"
+Changelog = "https://github.com/cognis-protocol/cognis-pqc-store/blob/main/CHANGELOG.md"
+"Security policy" = "https://github.com/cognis-protocol/cognis-pqc-store/blob/main/SECURITY.md"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cognis_pqc_store = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

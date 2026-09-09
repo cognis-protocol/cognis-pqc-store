@@ -1,0 +1,40 @@
+# Key material and secrets - never commit any of this.
+*.key
+*.keyfile
+*.pem
+*.p12
+*.pfx
+owner_keys.json
+.keys/
+.env
+.env.*
+!.env.example
+secrets/
+
+# Encrypted containers produced while testing
+*.pqc
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
