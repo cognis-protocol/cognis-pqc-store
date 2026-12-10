@@ -13,6 +13,8 @@ secrets/
 
 # Encrypted containers produced while testing
 *.pqc
+# test vectors are public known-answer data (throw-away TEST keys), keep them
+!rust/tests/vectors/**/*.pqc
 
 # Python
 __pycache__/

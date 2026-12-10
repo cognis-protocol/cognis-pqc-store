@@ -1,0 +1,10 @@
+{
+  "created_utc": "2026-12-07T14:37:33Z",
+  "format": "cognis-pqc-store/keyfile",
+  "protection": "public-only",
+  "public": {
+    "x25519_pk": "vrsnRtg+cK9ykqV66x4SalywYNoNuSesKSjzm6asmTY="
+  },
+  "suite": "x25519",
+  "version": 2
+}

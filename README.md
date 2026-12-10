@@ -366,6 +366,64 @@ Planned, roughly in order:
 5. Test vectors published as a KAT file, so other implementations can interoperate.
 6. An optional Argon2id key wrap alongside scrypt.
 
+## Rust
+
+The Rust implementation in [`rust/`](rust/) is the primary implementation; this Python
+package stays as the reference and remains supported. Both read and write the same
+container v2 and key file v2 byte for byte, in both directions.
+
+| | Rust |
+|---|---|
+| ML-KEM-768 (FIPS 203), X25519, AES-256-GCM, HKDF-SHA256, SHA-256, SHA3-256, CSPRNG | [`aws-lc-rs`](https://github.com/aws/aws-lc-rs) (ISC / Apache-2.0), constant-time ML-KEM, no pure-language fallback |
+| scrypt key wrap (RFC 7914) | [`scrypt`](https://crates.io/crates/scrypt) (MIT / Apache-2.0), same parameter bounds as Python, checked before any work |
+| secrets in memory | `zeroize`; no `unsafe` code in the crate (`#![forbid(unsafe_code)]`) |
+
+Build (Rust 1.85+; aws-lc-sys needs a C compiler, and on Windows uses prebuilt NASM objects):
+
+```bash
+cd rust
+cargo build --release          # binary: target/release/cognis-pqc-store
+cargo test                     # unit + golden-vector tests
+COGNIS_PQC_PYTHON=<python> cargo test -- --include-ignored  # plus the Python round trip
+```
+
+The compatibility tests run the Python package in a subprocess; point `COGNIS_PQC_PYTHON` at
+the interpreter that has it installed. `liboqs` is located the same way the Python package
+locates it.
+
+The CLI has the same commands, flags, JSON reports (sorted keys, indent 2) and exit codes
+as `cognis-pqc` (0 success, 1 error with `error: <message>` on stderr, 2 usage error):
+
+```bash
+cognis-pqc-store keygen --out me.key.json --public-out me.pub.json
+cognis-pqc-store encrypt --recipient me.pub.json --in notes.txt --out notes.pqc --aad "notes/v1"
+cognis-pqc-store decrypt --key me.key.json --in notes.pqc --out notes.txt --aad "notes/v1"
+cognis-pqc-store info --in notes.pqc
+cognis-pqc-store status
+```
+
+Passphrase: when the terminal is interactive, the passphrase is prompted for without echo
+(`keygen` asks twice, to confirm). The environment variable named by `--passphrase-env`
+(default `COGNIS_PQC_PASSPHRASE`) is read only when there is no terminal (scripts, CI).
+Warning: an environment variable can end up in shell history, CI logs and, on Linux, in
+`/proc/<pid>/environ`; use it only in isolated environments. With no terminal and no
+variable the command fails with code 1.
+
+Differences from the Python CLI: option abbreviations (`--rec`) are not accepted.
+The library API (`cognis_pqc_store::{encrypt, decrypt, encrypt_file, decrypt_file,
+load_keypair, save_keypair, ...}`) mirrors the Python functions; errors are an enum whose
+variants match the Python classes (`FormatError`, `DecryptionError`, `KeyfileError`,
+`PolicyError`, `KemUnavailableError`).
+
+Test vectors live in [`rust/tests/vectors/`](rust/tests/vectors/): known-answer vectors from
+the Python reference. The keys there are TEST-only and their passphrase is public.
+
+Compatibility is tested against golden vectors written by the Python package (12 that must
+decrypt, 38 that must fail with the exact error class and leave no output file), and by a
+round trip through the Python CLI in a subprocess: Rust encrypts and Python decrypts, Python
+encrypts and Rust decrypts, Rust-generated key files open in Python, and Python rejects a
+tampered Rust container with `error: authentication failed`.
+
 ## Tests
 
 ```bash

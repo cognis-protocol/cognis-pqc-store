@@ -25,9 +25,19 @@ that provider outright.
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
+import importlib
+import importlib.util
+import logging
+import os
+import platform
+import sys
+import threading
 import warnings
 from hashlib import sha3_256
-from typing import Optional, Tuple
+from pathlib import Path
+from typing import List, Optional, Tuple
 
 from .errors import KemUnavailableError, PolicyError
 
@@ -102,9 +112,198 @@ _ERROR_TEXT_LIMIT = 300
 
 def _describe_exception(exc: BaseException) -> str:
     text = " ".join(f"{type(exc).__name__}: {exc}".split())
+    # Reasons reach status APIs: do not let them carry the install or home path.
+    for secret_path, label in (
+        (os.environ.get("OQS_INSTALL_PATH"), "$OQS_INSTALL_PATH"),
+        (str(Path.home()), "~"),
+    ):
+        if secret_path:
+            text = text.replace(secret_path, label)
     if len(text) > _ERROR_TEXT_LIMIT:
         text = text[: _ERROR_TEXT_LIMIT - 3] + "..."
     return text
+
+
+# --- liboqs-python import guard ---------------------------------------------
+#
+# ``import oqs`` is not a passive import. When liboqs-python cannot load the
+# liboqs shared library it tries to *install* it, right there inside the import:
+# it shells out to ``git clone`` (network), then CMake and a compiler, and when
+# any of that fails it raises ``SystemExit`` -- which ``except Exception`` does
+# not catch, so a host process (a web server resolving its at-rest provider)
+# would simply exit. It also attaches a ``StreamHandler(sys.stdout)`` to its
+# logger and logs a line on import, which corrupts any machine-readable output
+# (``cognis-pqc status --json``).
+#
+# So the import is guarded: we only import ``oqs`` once we have ourselves loaded
+# the same shared library liboqs-python would load, from the same places it
+# looks, which is exactly the condition under which its auto-install never runs.
+# Anything that still goes wrong, ``SystemExit`` included, becomes the recorded
+# reason for falling back.
+
+_OQS_LOGGER_NAME = "oqs.oqs"  # liboqs-python: logging.getLogger(__name__) in oqs/oqs.py
+
+
+#
+# Pinning. When ``OQS_INSTALL_PATH`` is set it is a *pin*, not a hint: it must be
+# absolute, the library is looked for only there, and after the import we check
+# that liboqs-python really loaded that file -- it consults the system library
+# path *first*, so any ``oqs.dll`` on ``PATH`` would otherwise silently replace
+# the vetted build -- and, when a digest is pinned (``OQS_SHA256``, or a
+# ``SHA256`` file in the install directory), that the file hashes to it. Any
+# mismatch is a fallback with a reason. Without ``OQS_INSTALL_PATH`` the
+# liboqs-python defaults apply (system library path, then ``~/_oqs``).
+#
+# Reasons never contain filesystem paths: they travel into status APIs and UIs,
+# and an install path usually carries a user name.
+
+_ENV_INSTALL = "OQS_INSTALL_PATH"
+_ENV_SHA256 = "OQS_SHA256"
+_SHA256_FILE = "SHA256"
+
+
+def _pinned_install_dir() -> Optional[Path]:
+    configured = os.environ.get(_ENV_INSTALL)
+    return Path(configured) if configured else None
+
+
+def _local_library_paths(base: Path) -> List[Path]:
+    system = platform.system()
+    if system == "Windows":
+        return [base / "bin" / "oqs.dll", base / "bin" / "liboqs.dll"]
+    if system == "Darwin":
+        return [base / "lib" / "liboqs.dylib"]
+    return [base / "lib" / "liboqs.so", base / "lib64" / "liboqs.so"]
+
+
+def _liboqs_candidates() -> List[Path]:
+    """Libraries that may be loaded: the pinned install only, or liboqs-python's defaults."""
+    pinned = _pinned_install_dir()
+    if pinned is not None:
+        return _local_library_paths(pinned)
+    found: List[Path] = []
+    for name in ("liboqs", "oqs"):
+        try:
+            hit = ctypes.util.find_library(name)
+        except Exception:  # noqa: BLE001 - lookup failure just means "not found"
+            hit = None
+        if hit:
+            found.append(Path(hit))
+    return found + _local_library_paths(Path.home() / "_oqs")
+
+
+def _load_library(path: Path) -> None:
+    """Load ``path`` the way liboqs-python does. Raises ``OSError`` on failure."""
+    loader = ctypes.WinDLL if platform.system() == "Windows" else ctypes.CDLL
+    loader(str(path))
+
+
+def _same_file(a, b) -> bool:
+    try:
+        return os.path.normcase(os.path.realpath(str(a))) == os.path.normcase(
+            os.path.realpath(str(b))
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _pinned_sha256(base: Path) -> Optional[str]:
+    """The pinned digest of the library: ``$OQS_SHA256``, else ``<install>/SHA256``."""
+    value = os.environ.get(_ENV_SHA256)
+    if not value:
+        try:
+            with open(base / _SHA256_FILE, encoding="ascii") as fh:
+                value = fh.read()
+        except (OSError, UnicodeDecodeError):
+            return None
+    value = value.strip().split()[0].lower() if value.strip() else ""
+    return value or None
+
+
+def _file_sha256(path) -> str:
+    from hashlib import sha256
+
+    digest = sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _liboqs_library_problem() -> Optional[str]:
+    """``None`` when a liboqs shared library loads; otherwise why ``oqs`` is not imported."""
+    pinned = _pinned_install_dir()
+    if pinned is not None and not pinned.is_absolute():
+        return f"{_ENV_INSTALL} must be an absolute path; liboqs-python was not imported"
+    for path in _liboqs_candidates():
+        try:
+            _load_library(path)
+        except OSError:
+            continue
+        return None
+    where = _ENV_INSTALL if pinned is not None else (
+        f"the system library path or ~/_oqs (set {_ENV_INSTALL} to a liboqs install)"
+    )
+    return (
+        f"liboqs shared library not found under {where}; liboqs-python was not "
+        "imported, because on import it would try to download and build liboqs itself"
+    )
+
+
+def _loaded_library_name(module) -> Optional[str]:
+    native = getattr(module, "native", None)
+    if native is None:
+        native = getattr(sys.modules.get("oqs.oqs"), "native", None)
+    try:
+        return getattr(native(), "_name", None) if native is not None else None
+    except Exception:  # noqa: BLE001 - unknown means "cannot verify"
+        return None
+
+
+def _verify_pinned_library(module) -> Optional[str]:
+    """After import: ``None`` if liboqs came from the pinned install (and digest)."""
+    pinned = _pinned_install_dir()
+    if pinned is None:
+        return None
+    loaded = _loaded_library_name(module)
+    if not loaded:
+        return "could not determine which liboqs library liboqs-python loaded"
+    expected = [p for p in _local_library_paths(pinned) if _same_file(p, loaded)]
+    if not expected:
+        return (
+            f"liboqs-python loaded a liboqs library from outside {_ENV_INSTALL} "
+            "(another copy on the system library path took precedence)"
+        )
+    want = _pinned_sha256(pinned)
+    if want is None:
+        return None
+    try:
+        have = _file_sha256(expected[0])
+    except OSError:
+        return "the pinned liboqs library could not be read to check its SHA-256"
+    if have != want:
+        return f"liboqs library SHA-256 does not match the pinned value ({_ENV_SHA256})"
+    return None
+
+
+def _import_oqs_quietly():
+    """Import ``oqs`` without letting it write to stdout. Returns the module."""
+    oqs_logger = logging.getLogger(_OQS_LOGGER_NAME)
+    was_disabled = oqs_logger.disabled
+    oqs_logger.disabled = True  # drops the import-time "faulthandler is disabled" line
+    try:
+        module = importlib.import_module("oqs")
+    finally:
+        # Detach the handler(s) liboqs-python points at stdout/stderr; its records
+        # still propagate to the host application's own logging configuration.
+        for handler in list(oqs_logger.handlers):
+            stream = getattr(handler, "stream", None)
+            if stream is not None and stream in (
+                sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__
+            ):
+                oqs_logger.removeHandler(handler)
+        oqs_logger.disabled = was_disabled
+    return module
 
 
 class KemBackend:
@@ -147,10 +346,25 @@ class _OqsBackend(KemBackend):
         why -- most often the C library did not build, and the traceback that
         said so was swallowed at import time.
         """
-        try:
-            import oqs  # type: ignore
-        except Exception as exc:  # noqa: BLE001 - reported, not acted upon
-            return None, _describe_exception(exc)
+        oqs = sys.modules.get("oqs")
+        if oqs is None:
+            try:
+                spec = importlib.util.find_spec("oqs")
+            except (ImportError, ValueError) as exc:
+                return None, _describe_exception(exc)
+            if spec is None:
+                return None, "ModuleNotFoundError: No module named 'oqs'"
+            problem = _liboqs_library_problem()
+            if problem is not None:
+                return None, problem
+            try:
+                oqs = _import_oqs_quietly()
+            except (Exception, SystemExit) as exc:  # noqa: BLE001 - SystemExit: see guard
+                # KeyboardInterrupt/GeneratorExit are deliberately not caught.
+                return None, _describe_exception(exc)
+        problem = _verify_pinned_library(oqs)
+        if problem is not None:
+            return None, problem
         try:
             enabled = set(oqs.get_enabled_kem_mechanisms())
         except Exception:  # noqa: BLE001 - not fatal, try the names anyway
@@ -263,18 +477,29 @@ def _warn_once(backend: Optional[KemBackend]) -> None:
     _cache["warned"] = True
 
 
+_resolve_lock = threading.RLock()
+
+
 def _resolve() -> Optional[KemBackend]:
-    if not _cache["resolved"]:
-        backend, oqs_error = _OqsBackend.try_load()
-        kyber_error = None
-        if backend is None:
-            backend, kyber_error = _KyberPyBackend.try_load()
-        _cache["backend"] = backend
-        _cache["liboqs_error"] = oqs_error
-        _cache["kyber_py_error"] = kyber_error
-        _cache["resolved"] = True
-    _warn_once(_cache["backend"])
-    return _cache["backend"]
+    # One resolution at a time: the guarded import toggles the oqs logger and
+    # loads native code; two threads racing through it would undo each other.
+    with _resolve_lock:
+        if not _cache["resolved"]:
+            backend, oqs_error = _OqsBackend.try_load()
+            kyber_error = None
+            if backend is None:
+                backend, kyber_error = _KyberPyBackend.try_load()
+            _cache["backend"] = backend
+            _cache["liboqs_error"] = oqs_error
+            _cache["kyber_py_error"] = kyber_error
+            _cache["resolved"] = True
+        _warn_once(_cache["backend"])
+        return _cache["backend"]
+
+
+def _constant_time_expected() -> bool:
+    """The operator pinned a liboqs install, so a constant-time provider is expected."""
+    return bool(os.environ.get("OQS_INSTALL_PATH"))
 
 
 def ek_from_dk(dk: bytes) -> bytes:
@@ -360,6 +585,8 @@ def backend_info() -> dict:
             "provider": None,
             "algorithm": ALGORITHM,
             "constant_time": False,
+            "constant_time_expected": _constant_time_expected(),
+            "degraded": _constant_time_expected(),
             "liboqs_error": oqs_error,
             "note": (
                 "No ML-KEM-768 provider could be loaded, so there is no "
@@ -385,6 +612,11 @@ def backend_info() -> dict:
         "provider": backend.provider,
         "algorithm": ALGORITHM,
         "constant_time": backend.constant_time,
+        # True when OQS_INSTALL_PATH pins a liboqs install: a monitor should then
+        # treat a non constant-time provider as a degradation (HEALTH: NOTE), not
+        # as the normal state of a machine that never had liboqs.
+        "constant_time_expected": _constant_time_expected(),
+        "degraded": _constant_time_expected() and not backend.constant_time,
         "liboqs_error": oqs_error,
         "note": note,
     }

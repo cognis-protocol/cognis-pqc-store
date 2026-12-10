@@ -1,0 +1,53 @@
+[package]
+name = "cognis-pqc-store"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Hybrid X25519 + ML-KEM-768 (FIPS 203) encryption for data at rest; byte-compatible with the cognis-pqc-store Python package (container v2, keyfile v2)."
+repository = "https://github.com/cognis-protocol/cognis-pqc-store"
+readme = "../README.md"
+publish = false
+
+[lib]
+name = "cognis_pqc_store"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cognis-pqc-store"
+path = "src/main.rs"
+
+[dependencies]
+# ML-KEM-768, X25519, AES-256-GCM, HKDF-SHA256, SHA-256, SHA3-256, CSPRNG.
+# License: ISC AND (Apache-2.0 OR ISC); aws-lc-sys adds OpenSSL (permissive).
+aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
+# Keyfile passphrase wrap (RFC 7914). MIT OR Apache-2.0. AWS-LC exposes no safe scrypt API.
+scrypt = { version = "0.11", default-features = false }
+# Wipe keys and shared secrets. Apache-2.0 OR MIT.
+zeroize = "1.8"
+# Key file JSON. MIT OR Apache-2.0.
+serde_json = "1.0.157"
+# Strict standard base64 with padding. MIT OR Apache-2.0.
+base64 = "0.22.1"
+# Echo-free passphrase prompt on a terminal (termios / console mode), as
+# Python's getpass. Apache-2.0. Keeps the terminal FFI (unsafe) out of this
+# crate; widely used and small (deps: rtoolbox, libc / windows-sys).
+rpassword = "7.4"
+
+[target.'cfg(windows)'.dependencies]
+# Owner-only DACL on key and output files (SetFileSecurityW + SDDL), the Windows
+# counterpart of mode 0600. MIT OR Apache-2.0; already in the graph via rpassword.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization"] }
+
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1

@@ -2,3 +2,5 @@
 *.png binary
 *.jpg binary
 *.woff2 binary
+*.pqc binary
+*.bin binary
