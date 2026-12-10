@@ -1,5 +1,6 @@
 # Key material and secrets - never commit any of this.
 *.key
+*.key.json
 *.keyfile
 *.pem
 *.p12
@@ -15,6 +16,8 @@ secrets/
 *.pqc
 # test vectors are public known-answer data (throw-away TEST keys), keep them
 !rust/tests/vectors/**/*.pqc
+# private keys as named in README (me.key.json) are ignored; test-vector TEST keys stay tracked
+!rust/tests/vectors/**/*.key.json
 
 # Python
 __pycache__/

@@ -318,7 +318,12 @@ open(sys.argv[5], 'wb').write(pt)";
     let out = w.join("tampered.py.bin");
     let o = python(&["decrypt", "--key", &s(&d.join("keys/test_hybrid.key.json")), "--in", &s(&bad), "--out", &s(&out)], &[]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: authentication failed"), "{}", String::from_utf8_lossy(&o.stderr));
+    // Python may print warnings (e.g. InsecureKemWarning without liboqs) before the error line.
+    assert!(
+        String::from_utf8_lossy(&o.stderr).lines().any(|l| l.starts_with("error: authentication failed")),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     assert!(!out.exists());
     std::fs::remove_dir_all(&w).ok();
 }
